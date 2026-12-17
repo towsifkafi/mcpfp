@@ -1,18 +1,23 @@
 {
-  "name": "api",
+  "name": "@mcpfp/api",
   "type": "module",
   "scripts": {
-    "dev": "bun run --watch src/index.ts",
-    "build": "tsc"
+    "dev": "npm run build:web && wrangler dev",
+    "build": "tsc --noEmit && npm run build:web",
+    "build:web": "npm run build --workspace=@mcpfp/web && node scripts/assemble-worker-assets.mjs",
+    "test": "tsx --test src/rendering/pixelCanvas.test.ts",
+    "preview": "npm run build && wrangler dev",
+    "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
-    "@napi-rs/canvas": "^0.1.56",
-    "hono": "^4.6.3",
-    "skia-canvas": "^1.0.2"
+    "@cf-wasm/photon": "^0.4.0",
+    "@cf-wasm/png": "^0.4.0",
+    "hono": "^4.6.3"
   },
   "devDependencies": {
     "@types/node": "^20.11.17",
     "tsx": "^4.7.1",
-    "typescript": "^5.6.2"
+    "typescript": "^6.0.3",
+    "wrangler": "^4.173.1"
   }
 }

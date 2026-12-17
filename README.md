@@ -6,9 +6,7 @@
 </div>
 
 
-This project is an API server designed to generate cute profile pictures from Minecraft skins. It's based on [**mcpfp**](https://github.com/MauritsWilke/mcpfp) by **MauritsWilke**, with additional features like overlays and cosmetics.
-
-Also this project utilizes **🔥 Hono** and **🫓 Bun** along with [`@napi-rs/canvas`](https://www.npmjs.com/package/@napi-rs/canvas) (instead of skia-canvas) resulting in faster performance.
+This project is an API server designed to generate cute profile pictures from Minecraft skins. It's based on [**mcpfp**](https://github.com/MauritsWilke/mcpfp) by **MauritsWilke**, with additional features like overlays and cosmetics. The API runs on [Cloudflare Workers](https://developers.cloudflare.com/workers/)
 
 <div align="center">
 <img width="130" src="https://github.com/user-attachments/assets/a4feaa87-09a2-424c-a5f2-36edae1f6a29">
@@ -21,37 +19,33 @@ Also this project utilizes **🔥 Hono** and **🫓 Bun** along with [`@napi-rs/
 
 > You can try a public instance of this here: https://pfp.arcticbd.net
 
-## Installation
-**Make sure you have [Bun](https://bun.sh/) installed**. Install from: https://bun.sh/
+## Cloudflare Workers
 
-Clone the repository from the command line:
+The API and static web interface run on one Cloudflare Worker. Profile images are decoded and encoded with the worker compatible [photon](https://silvia-odwyer.github.io/photon/) WebAssembly package. the avatar drawing uses an RGBA pixel surface so it does not depend on a native Canvas runtime.
+
+Requirements: Node.js and npm. Install all workspace dependencies once from the repository root:
+
 ```bash
-git clone https://github.com/towsifkafi/mcpfp.git
-cd mcpfp
-```
-Then install the required the dependencies:
-```bash
-bun install --cwd ./api
-bun install --cwd ./web
-``` 
-Also, you need to build the static webpages before running the dev server:
-```bash
-bun run --cwd ./web build
+npm ci
 ```
 
-Now you can start the dev server:
+Run the common lifecycle commands from the repository root:
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Build the web app and start the local Worker at `http://localhost:8787` |
+| `npm test` | Run renderer and cache unit tests |
+| `npm run build` | Typecheck, build the web app, and assemble Worker assets |
+| `npm run preview` | Build and run the production Worker locally |
+| `npm run deploy` | Build and deploy to Cloudflare Workers |
+
+The web package builds into `web/build`. The API build assembles that output and `api/assets` into the ignored `api/dist` directory that wrangler deploys. Do not edit generated files there.
+
 ```bash
-bun run --cwd ./api dev
+npm run deploy
 ```
 
-But if you want to run this API server in production, you have to build the server & you can use the `pm2.config.js` using pm2.
-```bash
-pm2 start pm2.config.js
-```
-Or if you would like to use Docker:
-```bash
-docker-compose build
-docker-compose up
-```
+
+The Worker serves PNG, JPG, and WebP output. Existing query options include `pfp-type`, `flip`, `gradient`, `no-background`, `no-backdrop`, `url`, `props`, and `namemc`. Set `flip=true` to mirror the complete profile image horizontally. Custom skin URLs are restricted to the host allowlist in `api/src/utils/checkURL.ts`, upstream images are size-limited before decoding.
 ## Contributing
 Contributions are welcome! Please feel free to submit pull requests or issues.

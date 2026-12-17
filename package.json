@@ -1,0 +1,16 @@
+{
+	"name": "mcpfp-monorepo",
+	"private": true,
+	"workspaces": [
+		"api",
+		"web"
+	],
+	"scripts": {
+		"dev": "npm run dev --workspace=@mcpfp/api",
+		"build": "npm run build --workspace=@mcpfp/api",
+		"test": "npm test --workspace=@mcpfp/api",
+		"preview": "npm run preview --workspace=@mcpfp/api",
+		"deploy": "npm run deploy --workspace=@mcpfp/api",
+		"load-test": "k6 run load-test/api.js"
+	}
+}

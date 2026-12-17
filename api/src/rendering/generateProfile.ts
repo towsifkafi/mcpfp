@@ -1,96 +1,119 @@
-import { readdir } from "node:fs/promises";
 import { getSkin, getNameMCSkin } from "./getSkin";
-import { loadImage, SKRSContext2D, Image, createCanvas } from "@napi-rs/canvas";
+import { PixelCanvas, PixelContext, PixelImage } from "./pixelCanvas";
+import { decodeImage } from "./photonCodec";
+import { flipHorizontal, shiftHorizontal } from "./imageTransforms";
 import { checkURL } from "../utils/checkURL";
 
-const available_props: { [key: string]: Image | null } = {
-	batman: null, crown: null, labcoat: null, rose: null
-};
+type AssetLoader = (path: string) => Promise<PixelImage>;
 
-const overlays: { [key: string]: Image | null } = {
-	ban: null, warn: null,
-	jail: null, mute: null,
-	kick: null,
-};
+const availableProps = ["batman", "crown", "labcoat", "rose"];
+const overlayNames = ["ban", "warn", "jail", "mute", "kick"];
+const maxImageBytes = 4 * 1024 * 1024;
 
-let shading: Image;
-let backdrop: Image;
+async function loadRemoteImage(url: string) {
+	const response = await fetch(url);
+	if (!response.ok) throw new Error(`Image fetch failed with status ${response.status}`);
+	const finalURL = response.url || url;
+	checkURL(new URL(finalURL).hostname);
+	const contentLength = Number(response.headers.get("content-length"));
+	if (contentLength > maxImageBytes) throw new Error("Image exceeds the maximum size");
+	if (!response.body) throw new Error("Image response has no body");
+	const reader = response.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let totalBytes = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			totalBytes += value.byteLength;
+			if (totalBytes > maxImageBytes) {
+				await reader.cancel();
+				throw new Error("Image exceeds the maximum size");
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	const bytes = new Uint8Array(totalBytes);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return decodeImage(bytes);
+}
 
-const overlayFiles = await readdir("./assets/overlays", { recursive: true });
-const cosmetics = await readdir("./assets/cosmetics", { recursive: true });
-
-(async () => {
-	shading = await loadImage(`./assets/20x20pshading.png`);
-	backdrop = await loadImage(`./assets/backdropshading.png`);
-})()
-
-cosmetics.forEach(async (file) => { available_props[file.split(".")[0]] = await loadImage(`assets/cosmetics/${file}`) })
-overlayFiles.forEach(async (file) => { overlays[file.split(".")[0]] = await loadImage(`assets/overlays/${file}`) })
-
-async function generatePfp(username: string, ctx: SKRSContext2D, { pfpType = "normal", overlay = "normal", props = "", url = false, namemc = false }) {
+async function generatePfp(
+	username: string,
+	canvas: PixelCanvas,
+	{ pfpType = "normal", backdrop = "true", overlay = "normal", props = "", url = false, namemc = false, flip = false },
+	loadAsset: AssetLoader,
+	): Promise<void> {
+	const ctx = canvas.getContext("2d");
 	try {
 		if (!username) {
-			drawFailed(ctx);
+			await drawFailed(ctx, loadAsset);
+			finalizeProfile(canvas, pfpType, flip, false);
 			return;
 		}
 
-		let skinURL;
+		let skinURL: string;
+
+		if(backdrop === "true" && pfpType === "normal") {
+			const backdrop = await loadAsset("backdropshading.png");
+			ctx.drawImage(backdrop, 0, 0, 20, 20);
+		}
 
 		if (url) {
-			if (checkURL(username)) { skinURL = username }
-			else throw new Error("Invalid URL")
+			checkURL(username);
+			skinURL = username;
 		} else if (namemc) {
 			skinURL = await getNameMCSkin(username)
 		} else {
 			skinURL = await getSkin(username)
 		}
 
-		let skinImage;
+		let skinImage: PixelImage;
 		try {
-			skinImage = await loadImage(skinURL);
-		} catch (err) {
-			skinImage = await loadImage(`https://minotar.net/skin/${username}`);
+			skinImage = await loadRemoteImage(skinURL);
+		} catch {
+			skinImage = await loadRemoteImage(`https://minotar.net/skin/${encodeURIComponent(username)}`);
 		}
 
-		let drawAvatar: any = drawSkin
-		if (pfpType == "chibi") drawAvatar = drawDropsSkin
-
+		const drawAvatar: (ctx: PixelContext, image: PixelImage) => Promise<void> | void =
+			pfpType === "chibi" ? drawDropsSkin : drawSkin;
 		await drawAvatar(ctx, skinImage);
 
-
-		let propsArray = props.split(",");
-		propsArray = sortArrayBasedOnReference(Object.keys(available_props), propsArray)
+		const propsArray = sortArrayBasedOnReference(availableProps, props.split(","));
 		for (const prop of propsArray) {
-			await drawProp(ctx, prop, drawAvatar);
+			if (!availableProps.includes(prop)) continue;
+			await drawAvatar(ctx, await loadAsset(`cosmetics/${prop}.png`));
 		}
 
-		if (pfpType == "normal") ctx.drawImage(shading, 0, 0, 20, 20);
-		//ctx.drawImage(backdrop, 0, 0, 20, 20);
-
-		if (overlay == "ban") {
+		if (overlayNames.includes(overlay)) {
 			ctx.globalAlpha = 0.4;
-			ctx.drawImage(overlays["ban"]!, 0, 0, 18.5, 18.5)
-		} else if (overlay == 'warn') {
-			ctx.globalAlpha = 0.4;
-			ctx.drawImage(overlays["warn"]!, 0, 0, 18.5, 18.5)
-		} else if (overlay == 'jail') {
-			ctx.globalAlpha = 0.9;
-			ctx.drawImage(overlays["jail"]!, 0, 0, 18.5, 20)
-		} else if (overlay == 'mute') {
-			ctx.globalAlpha = 0.8;
-			ctx.drawImage(overlays["mute"]!, 0, 0, 18.5, 20)
-		} else if (overlay == "kick") {
-			ctx.globalAlpha = 0.6;
-			ctx.drawImage(overlays["kick"]!, 0, 0, 18.5, 20)
+			if (overlay === "jail") ctx.globalAlpha = 0.9;
+			if (overlay === "mute") ctx.globalAlpha = 0.8;
+			if (overlay === "kick") ctx.globalAlpha = 0.6;
+			const height = overlay === "ban" || overlay === "warn" ? 18.5 : 20;
+			ctx.drawImage(await loadAsset(`overlays/${overlay}.png`), 0, 0, 18.5, height);
 		}
 
+		finalizeProfile(canvas, pfpType, flip, true);
 	} catch (e) {
 		console.log(e)
-		await drawFailed(ctx);
+		await drawFailed(ctx, loadAsset);
+		finalizeProfile(canvas, pfpType, flip, false);
 	}
 }
 
-async function drawSkin(ctx: SKRSContext2D, skinImage: Image) {
+function finalizeProfile(canvas: PixelCanvas, pfpType: string, flip: boolean, renderedProfile: boolean) {
+	if (renderedProfile) shiftHorizontal(canvas, pfpType === "chibi" ? 1 : -10);
+	if (flip) flipHorizontal(canvas);
+}
+
+async function drawSkin(ctx: PixelContext, skinImage: PixelImage) {
 	if (skinImage.height === 32) {
 		ctx.drawImage(skinImage, 8, 9, 7, 7, 8, 4, 7, 7); // Head (bottom layer)
 		ctx.drawImage(skinImage, 5, 9, 3, 7, 5, 4, 3, 7); // Head Side (bottom layer)
@@ -123,13 +146,13 @@ async function drawSkin(ctx: SKRSContext2D, skinImage: Image) {
 const DROPS_GW = 28;
 const DROPS_GH = 32;
 
-function drawDropsSkin(ctx: SKRSContext2D, skinImage: Image) {
+function drawDropsSkin(ctx: PixelContext, skinImage: PixelImage) {
 	const GW = DROPS_GW;
 	const GH = DROPS_GH;
 	const ov = skinImage.height === 64; // overlay support only for 64x64 skins
 
 	// Draw skin onto a temporary 64x64 canvas to sample pixels
-	const tmp = createCanvas(64, 64);
+	const tmp = new PixelCanvas(64, 64);
 	const tctx = tmp.getContext('2d');
 	tctx.imageSmoothingEnabled = false;
 	tctx.drawImage(skinImage, 0, 0);
@@ -147,7 +170,7 @@ function drawDropsSkin(ctx: SKRSContext2D, skinImage: Image) {
 	}
 
 	// Output avatar canvas at native Drops resolution
-	const av = createCanvas(GW, GH);
+	const av = new PixelCanvas(GW, GH);
 	const actx = av.getContext('2d');
 	const aimg = actx.createImageData(GW, GH);
 
@@ -284,25 +307,13 @@ function drawDropsSkin(ctx: SKRSContext2D, skinImage: Image) {
 	const offsetX = (CANVAS_SIZE - destW) / 2;
 	const offsetY = CANVAS_SIZE - destH; // align to bottom
 
-	// @ts-ignore - Canvas object is compatible with drawImage
 	ctx.drawImage(av, 0, 0, GW, GH, offsetX + 0.5, offsetY, destW, destH);
 }
 
-async function drawProp(ctx: SKRSContext2D, propImage: string, drawAvatar: Function) {
-
-	if (Object.keys(available_props).includes(propImage)) {
-		const prop = available_props[propImage];
-		await drawAvatar(ctx, prop!);
-	}
-
-}
-
-async function drawFailed(ctx: SKRSContext2D) {
-
-	const failed = await loadImage(`assets/notFound.png`);
-	const shading = await loadImage(`assets/20x20pshading.png`);
-	const backdrop = await loadImage(`assets/backdropshading.png`);
-
+async function drawFailed(ctx: PixelContext, loadAsset: AssetLoader) {
+	const failed = await loadAsset("notFound.png");
+	const shading = await loadAsset("20x20pshading.png");
+	const backdrop = await loadAsset("backdropshading.png");
 	ctx.drawImage(backdrop, 0, 0, 20, 20);
 	ctx.resetTransform();
 	ctx.drawImage(failed, 0, 0, 300, 300);
@@ -310,8 +321,8 @@ async function drawFailed(ctx: SKRSContext2D) {
 	ctx.drawImage(shading, 0, 0, 20, 20);
 }
 
-function sortArrayBasedOnReference(arr1: any[], arr2: any[]) {
-	const indexMap = arr1.reduce((map, item, index) => {
+function sortArrayBasedOnReference(arr1: string[], arr2: string[]) {
+	const indexMap = arr1.reduce<Record<string, number>>((map, item, index) => {
 		map[item] = index;
 		return map;
 	}, {});
